@@ -3,9 +3,7 @@
 #
 # Utility library 
 #
-# Copyright (c) 2026 Red Hat, Inc.
-#
-# Author: Gavin Shan <gshan@redhat.com>
+# Author: Gavin Shan <shan.gavin@gmail.com>
 #
 # This work is licensed under the terms of the GNU GPL, version 2 or
 # later.  See the COPYING file in the top-level directory.

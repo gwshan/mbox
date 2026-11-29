@@ -22,7 +22,7 @@
 #include "vmx.h"
 
 #define DRIVER_VERSION  "0.1"
-#define DRIVER_AUTHOR   "Gavin Shan, Redhat Inc"
+#define DRIVER_AUTHOR   "Gavin Shan"
 #define DRIVER_DESC     "Driver to intercept user process with an execution of guest code"
 
 bool vmx_debug = true;

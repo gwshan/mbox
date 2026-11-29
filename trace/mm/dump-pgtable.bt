@@ -1,9 +1,7 @@
 #!/usr/bin/env bpftrace
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Copyright (C) 2026  Red Hat, Inc.
- *
- * Author: Gavin Shan <gshan@redhat.com>
+ * Author: Gavin Shan <shan.gavin@gmail.com> 2026
  *
  * Dump the page table entry for the specified task and virtual address.
  * This accepts two parameters: ${pid}-${virtual-address}.

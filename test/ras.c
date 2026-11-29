@@ -8,7 +8,7 @@
  * the memory capacity is 4GB. The test program won't work if the assumption
  * is broken.
  *
- * Author: Gavin Shan <gshan@redhat.com>
+ * Author: Gavin Shan <shan.gavin@gmail.com>
  */
 
 #define _GNU_SOURCE

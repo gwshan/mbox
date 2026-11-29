@@ -8,7 +8,7 @@
  * workload. With proper L3 cache partitioning (isolation), the performance
  * of the tested workload should be improved.
  *
- * Author: Gavin Shan <gshan@redhat.com> 2026
+ * Author: Gavin Shan <shan.gavin@gmail.com> 2026
  */
 #define _GNU_SOURCE
 #include <linux/perf_event.h>

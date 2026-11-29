@@ -1,9 +1,7 @@
 #!/usr/bin/env bpftrace
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Copyright (C) 2026  Red Hat, Inc.
- *
- * Author: Gavin Shan <gshan@redhat.com>
+ * Author: Gavin Shan <shan.gavin@gmail.com> 2026
  *
  * Iterate the files associated with qemu process, locate the one associated
  * with "struct kvm". From there, the memory slots are dumped.
