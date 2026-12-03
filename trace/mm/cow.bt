@@ -1,0 +1,146 @@
+#!/usr/bin/env bpftrace
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Trace test/cow.c
+ *
+ * There are global OS configurations sorted out at the beginning:
+ *
+ * @__pgtable_l5_enabled: Indicate if 5-levels of page-table entries are enabled
+ * @pgdir_shift: The shift on virtual address to get the PGD index, which is
+ *               48 or 39 depending on the availability of 5-levels of page-table
+ *               entries on x86-64
+ * @page_offset_base: The base virtual address used by __va() to converting a
+ *               given physical address to its virtual address (linear mapping
+ *               address)
+ * @vmemmap_base: The base address of page structures used by pfn_to_page() to
+ *               convert the given PFN to its page or folio struct
+ *
+ * Author: Gavin Shan <shan.gavin@gmail.com> 2026
+ */
+
+BEGIN {
+    @__pgtable_l5_enabled = *(uint32 *)kaddr("__pgtable_l5_enabled");
+    @pgdir_shift = *(uint32 *)kaddr("pgdir_shift");
+    @page_offset_base = *(uint64 *)kaddr("page_offset_base");
+    @vmemmap_base = *(uint64 *)kaddr("vmemmap_base");
+
+    printf("---> System configuration\n");
+    printf("__pgtable_l5_enabled     %d\n", @__pgtable_l5_enabled);
+    printf("pgdir_shift              %d\n", @pgdir_shift);
+    printf("page_offset_base         0x%lx\n", @page_offset_base);
+    printf("vmemmap_base             0x%lx\n", @vmemmap_base);
+    printf("------------------------------------------\n");
+}
+
+iter:task_vma / !strncmp(ctx->task->comm, "test", 4)  / {
+    $task = ctx->task;
+    $vma = ctx->vma;
+
+    if ((int64)$vma->vm_end - (int64)$vma->vm_start == 0x200000) {
+        /* Dump the VMA */
+        printf("PID: %d  task: %s\n", $task->pid, $task->comm);
+        printf("---> vma@0x%lx\n", (uint64)($vma));
+        printf("    vm_start         0x%lx\n", $vma->vm_start);
+        printf("    vm_end           0x%lx\n", $vma->vm_end);
+        printf("    vm_page_prot     0x%lx\n", $vma->vm_page_prot.pgprot);
+        printf("    vm_flags         0x%lx\n", $vma->vm_flags);
+        printf("    anon_vma         0x%lx\n", (uint64)($vma->anon_vma));
+        printf("    vm_ops           0x%lx\n", (uint64)($vma->vm_ops));
+        printf("    vm_pgoff         0x%lx\n", $vma->vm_pgoff);
+        printf("    vm_file          0x%lx\n", (uint64)($vma->vm_file));
+        printf("    vm_private_data  0x%lx\n", (uint64)($vma->vm_private_data));
+        printf("    anon_vma_chain\n");
+
+        $avc_offset = offsetof(struct anon_vma_chain, same_vma);
+        $offset = offsetof(struct vm_area_struct, anon_vma_chain);
+        $next = $vma->anon_vma_chain.next;
+        unroll(8) {
+            if ($next != (struct list_head *)((uint64)$vma + $offset)) {
+                $avc = (struct anon_vma_chain *)((int64)$next - $avc_offset);
+                printf("        vma: 0x%lx  anon_vma: 0x%lx\n",
+                       (uint64)($avc->vma), (uint64)($avc->anon_vma));
+                $next = $next->next;
+            }
+        }
+
+        /* Dump the page-table entry */
+        $mm = $vma->vm_mm;
+        $addr = $vma->vm_start;
+        $phys_addr = (uint64)0;
+        printf("---> Page-table entries at address 0x%lx\n", $addr);
+
+        /* PGD */
+        $offset = (($addr >> @pgdir_shift) & 0x1ff) * 8;
+        $entryp = (uint64 *)((uint64)($mm->pgd) + $offset);
+        $entry = *(uint64 *)($entryp);
+        printf("    PGD    0x%016lx\n", $entry);
+
+        /* P4D */
+        if (!@__pgtable_l5_enabled) {
+            printf("    P4D    0x%016lx\n", $entry);
+        } else if ($entry & 1) {
+            $offset = (($addr >> 39) & 0x1ff) * 8;
+            $entryp = (uint64 *)(($entry & 0x3fffffffff000) + @page_offset_base + $offset);
+            $entry = *(uint64 *)($entryp);
+            printf("    P4D    0x%016lx\n", $entry);
+        }
+
+        /* PUD */
+        if ($entry & 1) {
+            $offset = (($addr >> 30) & 0x1ff) * 8;
+            $entryp = (uint64 *)(($entry & 0x3fffffffff000) + @page_offset_base + $offset);
+            $entry = *(uint64 *)($entryp);
+            printf("    PUD    0x%016lx\n", $entry);
+            if (($entry & 1) && ($entry & 0x80)) {
+                $phys_addr = $entry & 0x3fffffffff000;
+            }
+        }
+
+        /* PMD */
+        if (($entry & 1) && !($entry & 0x80)) {
+            $offset = (($addr >> 21) & 0x1ff) * 8;
+            $entryp = (uint64 *)(($entry & 0x3fffffffff000) + @page_offset_base + $offset);
+            $entry = *(uint64 *)($entryp);
+            printf("    PMD    0x%016lx\n", $entry);
+            if (($entry & 1) && ($entry & 0x80)) {
+                $phys_addr = $entry & 0x3fffffffff000;
+            }
+        }
+
+        /* PTE */
+        if (($entry & 1) && !($entry & 0x80)) {
+            $offset = (($addr >> 12) & 0x1ff) * 8;
+            $entryp = (uint64 *)(($entry & 0x3fffffffff000) + @page_offset_base + $offset);
+            $entry = *(uint64 *)($entryp);
+            printf("    PTE    0x%016lx\n", $entry);
+            if (($entry & 1)) {
+                $phys_addr = $entry & 0x3fffffffff000;
+            }
+        }
+
+        /* Check struct folio if the physical address is valid */
+        if ($phys_addr) {
+            printf("    Phys   0x%016lx\n", $phys_addr);
+            $offset = ($phys_addr >> 12) * sizeof(struct page);
+            $page = (struct page *)(@vmemmap_base + $offset);
+            $folio = (struct folio *)($page);
+            printf("--->folio at 0x%016lx\n", (uint64)($folio));
+            printf("    flags          0x%016lx\n", $folio->flags.f);
+            printf("    mapping        0x%016lx\n", (uint64)($folio->mapping));
+            printf("    index          0x%016lx\n", (uint64)($folio->index));
+            printf("    private        0x%016lx\n", (uint64)($folio->private));
+            printf("    _mapcount      %d\n",       $folio->_mapcount.counter);
+            printf("    _refcount      %d\n",       $folio->_refcount.counter);
+            printf("    memcg_data     0x%016lx\n", (uint64)($folio->memcg_data));
+            printf("\n");
+        }
+    }
+}
+
+END {
+    clear(@__pgtable_l5_enabled);
+    clear(@pgdir_shift);
+    clear(@page_offset_base);
+    clear(@vmemmap_base);
+    printf("------------------------------------------\n");
+}
