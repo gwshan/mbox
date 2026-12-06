@@ -1,0 +1,153 @@
+#!/usr/bin/env bpftrace
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Trace test/arm64/cow.c
+ *
+ * Author: Gavin Shan <shan.gavin@gmail.com> 2026
+ */
+
+BEGIN {
+    printf("------------------------------------------\n");
+}
+
+iter:task_vma / !strncmp(ctx->task->comm, "test", 4)  / {
+    $task = ctx->task;
+    $vma = ctx->vma;
+
+    if (((int64)$vma->vm_end - (int64)$vma->vm_start == 0x10000  ||
+         (int64)$vma->vm_end - (int64)$vma->vm_start == 0x0f000) &&
+        (int64)($vma->vm_ops) == 0) {
+        /* Dump the VMA */
+        printf("\n");
+        printf("PID: %d  task: %s\n", $task->pid, $task->comm);
+        printf("---> vma@0x%lx\n", (uint64)($vma));
+        printf("    vm_start         0x%lx\n", $vma->vm_start);
+        printf("    vm_end           0x%lx\n", $vma->vm_end);
+        printf("    vm_page_prot     0x%lx\n", $vma->vm_page_prot.pgprot);
+        printf("    vm_flags         0x%lx\n", $vma->vm_flags);
+        printf("    anon_vma         0x%lx\n", (uint64)($vma->anon_vma));
+        printf("    vm_ops           0x%lx\n", (uint64)($vma->vm_ops));
+        printf("    vm_pgoff         0x%lx\n", $vma->vm_pgoff);
+        printf("    vm_file          0x%lx\n", (uint64)($vma->vm_file));
+        printf("    vm_private_data  0x%lx\n", (uint64)($vma->vm_private_data));
+        printf("    anon_vma_chain\n");
+
+        $avc_offset = offsetof(struct anon_vma_chain, same_vma);
+        $offset = offsetof(struct vm_area_struct, anon_vma_chain);
+        $next = $vma->anon_vma_chain.next;
+        unroll(8) {
+            if ($next != (struct list_head *)((uint64)$vma + $offset)) {
+                $avc = (struct anon_vma_chain *)((int64)$next - $avc_offset);
+                printf("        vma: 0x%lx  anon_vma: 0x%lx\n",
+                       (uint64)($avc->vma), (uint64)($avc->anon_vma));
+                $next = $next->next;
+            }
+        }
+
+        /* Dump page-table entries */
+        $addr = $vma->vm_start;
+        $memstart_addr = *kaddr("memstart_addr");
+        $pfn = (uint64)0;
+        $is_table = (uint64)0;
+
+        /* PGD */
+        $offset = (($addr >> 39) & 0x1ff) * 8;
+        $entryp = (uint64 *)((uint64)($vma->vm_mm->pgd) + $offset);
+        $entry = *(uint64 *)($entryp);
+        $is_table = $entry & 1; // PGD only can point to a table of PUDs
+        printf("Address    0x%016lx\n", $addr);
+        printf("    PGD    0x%016lx\n", $entry);
+
+        /* PUD */
+        if ($is_table) {
+            $offset = (($addr >> 30) & 0x1ff) * 8;
+            $entryp = (uint64 *)(($entry & 0x3fffffffff000) - $memstart_addr + 0xffff000000000000 + $offset);
+            $entry = *(uint64 *)($entryp);
+            $is_table = $entry & 0x2; // PUD can be a leaf
+            printf("    PUD    0x%016lx\n", $entry);
+            if (!$is_table && ($entry & 0x1)) {
+                $pfn = ($entry & 0x3fffffffff000) >> 12;
+                printf("    PFN    0x%016lx\n", $pfn);
+            }
+        }
+
+        /* PMD */
+        if ($is_table) {
+            $offset = (($addr >> 21) & 0x1ff) * 8;
+            $entryp = (uint64 *)(($entry & 0x3fffffffff000) - $memstart_addr + 0xffff000000000000 + $offset);
+            $entry = *(uint64 *)($entryp);
+            $is_table = $entry & 0x2; // PMD can be a leaf
+            printf("    PMD    0x%016lx\n", $entry);
+            if (!$is_table && ($entry& 0x1)) {
+                $pfn = ($entry & 0x3fffffffff000) >> 12;
+                printf("    PFN    0x%016lx\n", $pfn);
+            }
+        }
+
+        /* PTE */
+        if ($is_table) {
+            $offset = (($addr >> 12) & 0x1ff) * 8;
+            $entryp = (uint64 *)(($entry & 0x3fffffffff000) - $memstart_addr + 0xffff000000000000 + $offset);
+            $entry = *(uint64 *)($entryp);
+            printf("    PTE    0x%016lx\n", $entry);
+            if ($entry & 0x1) {
+                $pfn = ($entry & 0x3fffffffff000) >> 12;
+                printf("    PFN    0x%016lx\n", $pfn);
+            }
+        }
+
+        /* Dump folio */
+        if ($pfn != 0) {
+            $vmemmap_base = (uint64)0xffffffffc0000000;
+            $vmemmap_base -= (uint64)0x800000000 * sizeof(struct page);
+            $vmemmap_base -= (($memstart_addr >> 12) * sizeof(struct page)); 
+            $folio = (struct folio *)($vmemmap_base + $pfn * sizeof(struct page));
+ 
+            printf("---> folio@0x%lx\n", (uint64)($folio));
+            printf("    flags                0x%016lx\n", $folio->flags.f);
+            printf("    mapping              0x%016lx\n", (uint64)($folio->mapping));
+            printf("    index                0x%016lx\n", (uint64)($folio->index));
+            printf("    private              0x%016lx\n", (uint64)($folio->private));
+            printf("    _mapcount            %d\n",       $folio->_mapcount.counter);
+            printf("    _refcount            %d\n",       $folio->_refcount.counter);
+            printf("    memcg_data           0x%016lx\n", (uint64)($folio->memcg_data));
+
+            /* If PG_head is set */
+            if ($folio->flags.f & (1 << 6)) {
+                printf("    ---------\n");
+                printf("    _flags_1             0x%016lx\n", $folio->_flags_1);
+                printf("    _head_1              0x%016lx\n", $folio->_head_1);
+                printf("    _large_mapcount      %d\n",       $folio->_large_mapcount.counter);
+                printf("    _nr_pages_mapped     %d\n",       $folio->_nr_pages_mapped.counter);
+                printf("    _entire_mapcount     %d\n",       $folio->_entire_mapcount.counter);
+                printf("    _pincount            %d\n",       $folio->_pincount.counter);
+                printf("    _mapcount_1          %d\n",       $folio->_mapcount_1.counter);
+                printf("    _refcount_1          %d\n",       $folio->_refcount_1.counter);
+                printf("    _nr_pages            %d\n",       $folio->_nr_pages);
+                printf("    ---------\n");
+                printf("    _deferred_list       %s\n",
+                       (uint64)($folio->_deferred_list.next) ==
+                       (uint64)($folio) + offsetof(struct folio, _deferred_list) ? "NULL" : "queued");
+            }
+/*
+            {
+                printf("    ---------\n");
+                printf("    _flags_2             0x%016lx\n", $folio->_flags_2);
+                printf("    _head_2              0x%016lx\n", $folio->_head_2);
+                printf("    _deferred_list       <skip>\n");
+                printf("    ---------\n");
+                printf("    _flags_3             0x%016lx\n", $folio->_flags_3);
+                printf("    _head_3              0x%016lx\n", $folio->_head_3);
+                printf("    _hugetlb_subpool     0x%016lx\n", (uint64)($folio->_hugetlb_subpool));
+                printf("    _hugetlb_cgroup      0x%016lx\n", (uint64)($folio->_hugetlb_cgroup));
+                printf("    _hugetlb_cgroup_rsvd 0x%016lx\n", (uint64)($folio->_hugetlb_cgroup_rsvd));
+                printf("    _hugetlb_hwpoison    0x%016lx\n", (uint64)($folio->_hugetlb_hwpoison));
+            }
+*/
+        }
+    }
+}
+
+END {
+    printf("------------------------------------------\n");
+}
